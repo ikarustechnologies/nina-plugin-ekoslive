@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The NINA plugin. NINA 3.2 loads plugins built for .NET 8 on Windows.
+    The EkosLive.Core sources are compiled in, so the plugin is one DLL.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>EkosLive</AssemblyName>
+    <RootNamespace>EkosLive.Plugin</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <UseWPF>true</UseWPF>
+    <ImportWindowsDesktopTargets>true</ImportWindowsDesktopTargets>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NINA.Plugin" Version="3.2.0.9001" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../EkosLive.Core/**/*.cs" Exclude="../EkosLive.Core/obj/**;../EkosLive.Core/bin/**" LinkBase="Core" />
+  </ItemGroup>
+</Project>

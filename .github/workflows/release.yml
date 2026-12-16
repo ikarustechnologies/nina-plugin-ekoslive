@@ -1,0 +1,61 @@
+# A release for NINA's plugin manager. Push a tag with the plugin version,
+# for example 0.1.0.0. This builds the zip, makes the NINA manifest with
+# NINA's own CreateManifest.ps1, and attaches both to a GitHub release.
+# Then submit the manifest to isbeorn/nina.plugin.manifests (see README).
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+env:
+  # NINA's manifest script, pinned to a reviewed commit.
+  MANIFEST_SCRIPT: https://raw.githubusercontent.com/isbeorn/nina.plugin.manifests/3dde39048c7cc0ac756fa4e8fdccd2480bc63833/tools/CreateManifest.ps1
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Set the version from the tag
+        shell: pwsh
+        run: |
+          $file = "src/EkosLive.Plugin/Properties/AssemblyInfo.cs"
+          (Get-Content $file) `
+            -replace 'AssemblyVersion\("[^"]*"\)', 'AssemblyVersion("${{ github.ref_name }}")' `
+            -replace 'AssemblyFileVersion\("[^"]*"\)', 'AssemblyFileVersion("${{ github.ref_name }}")' |
+            Set-Content $file
+
+      - name: Test
+        run: dotnet test tests/EkosLive.Core.Tests/EkosLive.Core.Tests.csproj -c Release
+
+      - name: Build
+        run: dotnet build src/EkosLive.Plugin/EkosLive.Plugin.csproj -c Release -o out
+
+      - name: Package and make the manifest
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/EkosLive | Out-Null
+          Copy-Item out/EkosLive.dll, out/EkosLive.pdb package/EkosLive/
+          Invoke-WebRequest $env:MANIFEST_SCRIPT -OutFile CreateManifest.ps1
+          $zip = "EkosLive.${{ github.ref_name }}.zip"
+          ./CreateManifest.ps1 -file package/EkosLive/EkosLive.dll -createArchive -includeAll `
+            -installerUrl "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$zip"
+          Rename-Item EkosLive.zip $zip
+          Rename-Item manifest.json "EkosLive.${{ github.ref_name }}.manifest.json"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: EkosLive ${{ github.ref_name }}
+          files: |
+            EkosLive.${{ github.ref_name }}.zip
+            EkosLive.${{ github.ref_name }}.manifest.json

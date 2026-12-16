@@ -1,0 +1,41 @@
+# Nightly build: every push to master builds and tests the plugin and keeps
+# the zip as a workflow artifact. Releases for NINA's plugin manager come from
+# release.yml.
+name: Build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Test
+        run: dotnet test tests/EkosLive.Core.Tests/EkosLive.Core.Tests.csproj -c Release
+
+      - name: Build
+        run: dotnet build src/EkosLive.Plugin/EkosLive.Plugin.csproj -c Release -o out
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = (Get-Item out/EkosLive.dll).VersionInfo.FileVersion
+          New-Item -ItemType Directory -Force package/EkosLive | Out-Null
+          Copy-Item out/EkosLive.dll, out/EkosLive.pdb package/EkosLive/
+          Compress-Archive -Path package/EkosLive/* -DestinationPath "EkosLive.$version-nightly.${{ github.run_number }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EkosLive-nightly
+          path: EkosLive.*.zip
