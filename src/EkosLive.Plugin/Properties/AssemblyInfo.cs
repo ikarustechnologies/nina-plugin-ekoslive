@@ -26,12 +26,17 @@ using System.Runtime.InteropServices;
 Sign in with your free EkosLive account in this plugin's options. Your PC then appears on ekoslive.com like any other observatory.
 
 What works in this version:
-* Mount: goto by RA and Dec, sync, park, unpark, tracking and abort, with the live position.
+* Every device chosen in NINA: mount, camera, filter wheel, focuser, guider, rotator, dome, flat panel, weather, safety monitor and switches. Connect them one by one or all at once.
+* Mount: goto by RA and Dec, sync, park, tracking, the direction pad, find home and the meridian flip setting.
 * Camera: previews and loops with exposure, gain, offset, binning, frame type and filter. Cooling on and off.
-* Filter wheel: change filter.
-* Every image NINA shows, including frames from your own sequences, appears on the website.
+* Align: plate solve, sync, or center on the goto target.
+* Focus: autofocus with the V-curve, focus frames and moving the focuser.
+* Guide: start and stop guiding, clear calibration, the drift graph and RMS.
+* Start and stop the sequence loaded in NINA's Advanced Sequencer, with its progress.
+* Cloud storage for the frames NINA saves, and NINA's log on the website.
+* Live stacking with NINA's Livestack plugin, if it is installed.
 
-Not yet: goto by object name, focus, guiding, plate solving, and starting NINA sequences from the website.
+Not yet: goto by object name, polar alignment and the scheduler.
 
 EkosLive is made by Ikarus Technologies, the makers of StellarMate.")]
 [assembly: ComVisible(false)]
