@@ -23,13 +23,13 @@ public class ConnectionTests
         });
 
     [Test]
-    public async Task SignsInAndOpensBothSocketsLikeKStars()
+    public async Task SignsInAndOpensAllThreeSocketsLikeKStars()
     {
         await using var server = new FakeEkosLive();
         await using var connection = Connect(server);
         connection.Start();
 
-        await server.WaitFor(() => server.Connections.Count == 2, "both sockets");
+        await server.WaitFor(() => server.Connections.Count == 3, "all three sockets");
         var signIn = server.SignIns.Single();
         Assert.That((string?)signIn["username"], Is.EqualTo("tester"));
         Assert.That((string?)signIn["password"], Is.EqualTo("secret"));
@@ -43,6 +43,7 @@ public class ConnectionTests
         Assert.That(message["token"], Is.Not.Empty);
         Assert.That(message.ContainsKey("observatory"), Is.False);
         Assert.That(server.Connections.Any(c => c.Path == "/media/ekos"));
+        Assert.That(server.Connections.Single(c => c.Path == "/cloud/ekos").Query["token"], Is.EqualTo(message["token"]));
         await server.WaitFor(() => connection.State == LinkState.Connected, "connected state");
     }
 
@@ -52,7 +53,7 @@ public class ConnectionTests
         await using var server = new FakeEkosLive();
         await using var connection = Connect(server, observatory: "Backyard");
         connection.Start();
-        await server.WaitFor(() => server.Connections.Count == 2, "both sockets");
+        await server.WaitFor(() => server.Connections.Count == 3, "all three sockets");
         Assert.That(server.Connections.First().Query["observatory"], Is.EqualTo("Backyard"));
     }
 
@@ -116,9 +117,9 @@ public class ConnectionTests
         await using var server = new FakeEkosLive();
         await using var connection = Connect(server);
         connection.Start();
-        await server.WaitFor(() => server.Connections.Count == 2, "first connection");
+        await server.WaitFor(() => server.Connections.Count == 3, "first connection");
         await server.Drop("message");
-        await server.WaitFor(() => server.Connections.Count == 4, "second connection");
+        await server.WaitFor(() => server.Connections.Count == 6, "second connection");
         Assert.That(server.SignIns.Count, Is.EqualTo(2));
     }
 
@@ -128,9 +129,9 @@ public class ConnectionTests
         await using var server = new FakeEkosLive();
         await using var connection = Connect(server);
         connection.Start();
-        await server.WaitFor(() => server.Connections.Count == 2, "first connection");
+        await server.WaitFor(() => server.Connections.Count == 3, "first connection");
         await server.Send("message", Commands.Logout, null);
-        await server.WaitFor(() => server.SignIns.Count == 2 && server.Connections.Count == 4, "a new session");
+        await server.WaitFor(() => server.SignIns.Count == 2 && server.Connections.Count == 6, "a new session");
     }
 
     [Test]

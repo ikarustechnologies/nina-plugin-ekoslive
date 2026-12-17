@@ -21,6 +21,9 @@ public sealed class PluginSettings
     public string ProtectedPassword { get; set; } = "";
     /// <summary>Connect when NINA starts, if a password is saved.</summary>
     public bool AutoConnect { get; set; } = true;
+
+    /// <summary>EkosLive cloud storage, turned on and off on the website.</summary>
+    public bool CloudEnabled { get; set; }
     /// <summary>This PC's ID. EkosLive links the PC to an observatory by it.</summary>
     public string MachineId { get; set; } = "";
 

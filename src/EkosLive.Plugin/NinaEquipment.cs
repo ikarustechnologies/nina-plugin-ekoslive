@@ -23,10 +23,11 @@ namespace EkosLive.Plugin;
 /// NINA's mount, camera and filter wheel for the bridge, through NINA's own
 /// equipment mediators. NINA pushes device state to us as it changes.
 /// </summary>
-public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraConsumer, IFilterWheelConsumer
+public sealed partial class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraConsumer, IFilterWheelConsumer
 {
     private const string NoDevice = "No_Device";
 
+    private readonly NinaServices nina;
     private readonly IProfileService profileService;
     private readonly ITelescopeMediator telescope;
     private readonly ICameraMediator camera;
@@ -41,20 +42,21 @@ public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraC
     private Task lastForward = Task.CompletedTask;
     private bool disposed;
 
-    public NinaEquipment(IProfileService profileService, ITelescopeMediator telescope, ICameraMediator camera,
-        IFilterWheelMediator filterWheel, IImagingMediator imaging, ILog log)
+    public NinaEquipment(NinaServices nina, ILog log)
     {
-        this.profileService = profileService;
-        this.telescope = telescope;
-        this.camera = camera;
-        this.filterWheel = filterWheel;
-        this.imaging = imaging;
+        this.nina = nina;
+        profileService = nina.Profile;
+        telescope = nina.Telescope;
+        camera = nina.Camera;
+        filterWheel = nina.FilterWheel;
+        imaging = nina.Imaging;
         this.log = log;
 
         telescope.RegisterConsumer(this);
         camera.RegisterConsumer(this);
         filterWheel.RegisterConsumer(this);
         imaging.ImagePrepared += OnImagePrepared;
+        RegisterExtras();
     }
 
     /// <summary>Asked before preparing a preview: true while someone watches on EkosLive.</summary>
@@ -73,6 +75,7 @@ public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraC
         telescope.RemoveConsumer(this);
         camera.RemoveConsumer(this);
         filterWheel.RemoveConsumer(this);
+        RemoveExtras();
     }
 
     // ------------------------------------------------------------------
@@ -145,6 +148,10 @@ public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraC
                 SiteLatitude = info.SiteLatitude,
                 SiteLongitude = info.SiteLongitude,
                 SiteElevation = info.SiteElevation,
+                CanFindHome = info.CanFindHome,
+                AtHome = info.AtHome,
+                MaxAxisRate = info.PrimaryAxisRates?.Count > 0 ? info.PrimaryAxisRates.Max(r => r.Item2) : double.NaN,
+                TimeToMeridianFlip = info.TimeToMeridianFlip,
             };
         }
     }
@@ -224,19 +231,6 @@ public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraC
     // Commands
     // ------------------------------------------------------------------
 
-    public Task ConnectAsync(DeviceKind kind) => kind switch
-    {
-        DeviceKind.Mount => telescope.Connect(),
-        DeviceKind.Camera => camera.Connect(),
-        _ => filterWheel.Connect(),
-    };
-
-    public Task DisconnectAsync(DeviceKind kind) => kind switch
-    {
-        DeviceKind.Mount => telescope.Disconnect(),
-        DeviceKind.Camera => camera.Disconnect(),
-        _ => filterWheel.Disconnect(),
-    };
 
     private static Coordinates Coordinates(double ra, double dec, bool j2000) =>
         new(Angle.ByDegree(ra), Angle.ByDegree(dec), j2000 ? Epoch.J2000 : Epoch.JNOW);
@@ -344,11 +338,12 @@ public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraC
     {
         if (!WantImages() || e.RenderedImage == null) return;
         var rendered = e.RenderedImage;
+        var kind = imageKind;
         lastForward = Task.Run(async () =>
         {
             try
             {
-                var preview = await MakePreviewAsync(rendered);
+                var preview = await MakePreviewAsync(rendered, kind);
                 ImageReady?.Invoke(preview);
             }
             catch (Exception ex)
@@ -359,7 +354,7 @@ public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraC
     }
 
     /// <summary>Stretch like NINA's own view, shrink to at most 1920 pixels wide and encode as JPEG.</summary>
-    private async Task<PreviewImage> MakePreviewAsync(IRenderedImage rendered)
+    private async Task<PreviewImage> MakePreviewAsync(IRenderedImage rendered, ImageKind kind = ImageKind.Preview)
     {
         var settings = profileService.ActiveProfile.ImageSettings;
         var stretched = await rendered.Stretch(settings.AutoStretchFactor, settings.BlackClipping, settings.UnlinkedStretch);
@@ -388,8 +383,13 @@ public sealed class NinaEquipment : INinaEquipment, ITelescopeConsumer, ICameraC
             BinY = Math.Max(1, meta.Camera.BinY),
             Gain = Math.Max(0, meta.Camera.Gain),
             PixelSize = meta.Camera.PixelSize,
+            Kind = kind,
+            Hfr = rendered.RawImageData.StarDetectionAnalysis?.HFR is { } hfr && hfr > 0 ? hfr : double.NaN,
         };
     }
+
+    private static (byte[] Jpeg, int Width, int Height, bool Color) EncodeOnItsThread(BitmapSource bitmap) =>
+        bitmap.IsFrozen || bitmap.CheckAccess() ? Encode(bitmap) : bitmap.Dispatcher.Invoke(() => Encode(bitmap));
 
     private static (byte[] Jpeg, int Width, int Height, bool Color) Encode(BitmapSource source)
     {

@@ -9,6 +9,10 @@ using NINA.Plugin;
 using NINA.Plugin.Interfaces;
 using NINA.Profile.Interfaces;
 using NINA.WPF.Base.Interfaces.Mediator;
+using NINA.Equipment.Interfaces;
+using NINA.PlateSolving.Interfaces;
+using NINA.Sequencer.Interfaces.Mediator;
+using NINA.WPF.Base.Interfaces;
 
 namespace EkosLive.Plugin;
 
@@ -20,11 +24,7 @@ namespace EkosLive.Plugin;
 [Export(typeof(IPluginManifest))]
 public sealed class EkosLivePlugin : PluginBase, INotifyPropertyChanged
 {
-    private readonly IProfileService profileService;
-    private readonly ITelescopeMediator telescope;
-    private readonly ICameraMediator camera;
-    private readonly IFilterWheelMediator filterWheel;
-    private readonly IImagingMediator imaging;
+    private readonly NinaServices nina;
     private readonly ILog log = new NinaLog();
     private readonly SemaphoreSlim switching = new(1, 1);
     private readonly PluginSettings settings;
@@ -37,13 +37,15 @@ public sealed class EkosLivePlugin : PluginBase, INotifyPropertyChanged
 
     [ImportingConstructor]
     public EkosLivePlugin(IProfileService profileService, ITelescopeMediator telescope, ICameraMediator camera,
-        IFilterWheelMediator filterWheel, IImagingMediator imaging)
+        IFilterWheelMediator filterWheel, IFocuserMediator focuser, IGuiderMediator guider, IRotatorMediator rotator,
+        IDomeMediator dome, IFlatDeviceMediator flatDevice, IWeatherDataMediator weather, ISafetyMonitorMediator safetyMonitor,
+        ISwitchMediator switchMediator, IImagingMediator imaging, IImageSaveMediator imageSave, ISequenceMediator sequence,
+        IPlateSolverFactory plateSolverFactory, IAutoFocusVMFactory autoFocusFactory, IDomeFollower domeFollower,
+        IMessageBroker messageBroker)
     {
-        this.profileService = profileService;
-        this.telescope = telescope;
-        this.camera = camera;
-        this.filterWheel = filterWheel;
-        this.imaging = imaging;
+        nina = new NinaServices(profileService, telescope, camera, filterWheel, focuser, guider, rotator, dome, flatDevice,
+            weather, safetyMonitor, switchMediator, imaging, imageSave, sequence, plateSolverFactory, autoFocusFactory,
+            domeFollower, messageBroker);
         settings = PluginSettings.Load();
 
         ConnectCommand = new DelegateCommand(parameter => _ = ConnectAsync(parameter as PasswordBox));
@@ -52,7 +54,7 @@ public sealed class EkosLivePlugin : PluginBase, INotifyPropertyChanged
 
     public override async Task Initialize()
     {
-        equipment ??= new NinaEquipment(profileService, telescope, camera, filterWheel, imaging, log);
+        equipment ??= new NinaEquipment(nina, log);
         if (settings.AutoConnect && settings.HasPassword && !string.IsNullOrEmpty(settings.Username))
             await ConnectAsync(null);
     }
@@ -163,7 +165,7 @@ public sealed class EkosLivePlugin : PluginBase, INotifyPropertyChanged
         try
         {
             await StopLocked();
-            equipment ??= new NinaEquipment(profileService, telescope, camera, filterWheel, imaging, log);
+            equipment ??= new NinaEquipment(nina, log);
             connection = new EkosLiveConnection(new EkosLiveOptions
             {
                 Server = settings.Server,
@@ -175,7 +177,14 @@ public sealed class EkosLivePlugin : PluginBase, INotifyPropertyChanged
             connection.StatusChanged += OnStatusChanged;
             var current = connection;
             equipment.WantImages = () => current.ClientState;
-            bridge = new Bridge(connection, equipment, log);
+            var currentBridge = bridge = new Bridge(connection, equipment, log) { CloudEnabled = settings.CloudEnabled };
+            // Cloud storage is turned on and off on the website, and kept here between runs.
+            bridge.CloudEnabledChanged += enabled =>
+            {
+                settings.CloudEnabled = enabled;
+                settings.Save();
+            };
+            equipment.WantSavedImages = () => currentBridge.CloudEnabled;
             bridge.Start();
             connection.Start();
             RaisePropertyChanged(nameof(IsConnected));
@@ -210,7 +219,11 @@ public sealed class EkosLivePlugin : PluginBase, INotifyPropertyChanged
             await connection.DisposeAsync();
             connection = null;
         }
-        if (equipment != null) equipment.WantImages = () => false;
+        if (equipment != null)
+        {
+            equipment.WantImages = () => false;
+            equipment.WantSavedImages = () => false;
+        }
         RaisePropertyChanged(nameof(IsConnected));
     }
 

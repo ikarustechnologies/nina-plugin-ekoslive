@@ -48,4 +48,53 @@ public static class Commands
     public const string CaptureLoop = "capture_loop";
     public const string CaptureStart = "capture_start";
     public const string CaptureStop = "capture_stop";
+
+    public const string MountSetSlewRate = "mount_set_slew_rate";
+    public const string MountGetAllSettings = "mount_get_all_settings";
+    public const string MountSetAllSettings = "mount_set_all_settings";
+
+    public const string AlignSolve = "align_solve";
+    public const string AlignStop = "align_stop";
+    public const string AlignSetAllSettings = "align_set_all_settings";
+    public const string AlignGetAllSettings = "align_get_all_settings";
+    public const string NewAlignState = "new_align_state";
+
+    public const string FocusStart = "focus_start";
+    public const string FocusStop = "focus_stop";
+    public const string FocusLoop = "focus_loop";
+    public const string FocusCapture = "focus_capture";
+    public const string FocusReset = "focus_reset";
+    public const string FocusIn = "focus_in";
+    public const string FocusOut = "focus_out";
+    public const string FocusSetAllSettings = "focus_set_all_settings";
+    public const string FocusGetAllSettings = "focus_get_all_settings";
+    public const string NewFocusState = "new_focus_state";
+
+    public const string GuideStart = "guide_start";
+    public const string GuideStop = "guide_stop";
+    public const string GuideClear = "guide_clear";
+    public const string GuideSetAllSettings = "guide_set_all_settings";
+    public const string GuideGetAllSettings = "guide_get_all_settings";
+    public const string NewGuideState = "new_guide_state";
+
+    public const string CaptureGetSequences = "capture_get_sequences";
+    public const string SchedulerStartJob = "scheduler_start_job";
+    public const string NewSchedulerState = "new_scheduler_state";
+
+    public const string OptionSet = "option_set";
+    public const string OptionGet = "option_get";
+    public const string InvokeMethod = "invoke_method";
+
+    public const string ProfileStart = "profile_start";
+    public const string ProfileStop = "profile_stop";
+    public const string GetDevicesProperties = "get_devices_properties";
+
+    public const string LivestackerInitialize = "livestacker_initialize";
+    public const string LivestackerClose = "livestacker_close";
+    public const string LivestackerStart = "livestacker_start";
+    public const string LivestackerStop = "livestacker_stop";
+    public const string LivestackerGetAllSettings = "livestacker_get_all_settings";
+    public const string LivestackerSetAllSettings = "livestacker_set_all_settings";
+    public const string NewLivestackerState = "new_livestacker_state";
+    public const string FileDirectoryOperation = "file_directory_operation";
 }

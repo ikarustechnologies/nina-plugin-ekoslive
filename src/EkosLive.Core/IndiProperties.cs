@@ -14,7 +14,11 @@ public static class IndiProperties
     public static class Rule { public const int OneOfMany = 0, AtMostOne = 1, NOfMany = 2; }
 
     /// <summary>INDI driver interface bits (StellarMateShared indi/devices/deviceInterfaceFlags.js).</summary>
-    public static class Interface { public const int Telescope = 1 << 0, Ccd = 1 << 1, Filter = 1 << 4; }
+    public static class Interface
+    {
+        public const int Telescope = 1 << 0, Ccd = 1 << 1, Guider = 1 << 2, Focuser = 1 << 3, Filter = 1 << 4, Dome = 1 << 5,
+            Weather = 1 << 7, DustCap = 1 << 9, LightBox = 1 << 10, Rotator = 1 << 12, Aux = 1 << 15;
+    }
 
     public sealed record Number(string Name, string Label, double Value, double Min = 0, double Max = 0, double Step = 0, string Format = "%g");
     public sealed record Switch(string Name, string Label, bool On);
@@ -73,6 +77,21 @@ public static class IndiProperties
         return prop;
     }
 
+    public sealed record Light(string Name, string Label, int State);
+
+    public static JsonObject LightProp(string device, string name, string label, string group, IEnumerable<Light> lights, int state = State.Ok)
+    {
+        var prop = Base(device, name, label, group, Perm.RO, state);
+        prop.Remove("perm");
+        prop["lights"] = new JsonArray(lights.Select(l => (JsonNode)new JsonObject
+        {
+            ["name"] = l.Name,
+            ["label"] = l.Label,
+            ["state"] = l.State,
+        }).ToArray());
+        return prop;
+    }
+
     /// <summary>The compact form KStars sends for pushed updates: no labels, limits or groups.</summary>
     public static JsonObject Compact(JsonObject prop)
     {
@@ -86,6 +105,8 @@ public static class IndiProperties
             result["numbers"] = new JsonArray(numbers.Select(n => (JsonNode)new JsonObject { ["name"] = n!["name"]!.DeepClone(), ["value"] = n["value"]!.DeepClone() }).ToArray());
         if (prop["switches"] is JsonArray switches)
             result["switches"] = new JsonArray(switches.Select(s => (JsonNode)new JsonObject { ["name"] = s!["name"]!.DeepClone(), ["state"] = s["state"]!.DeepClone() }).ToArray());
+        if (prop["lights"] is JsonArray lights)
+            result["lights"] = new JsonArray(lights.Select(l => (JsonNode)new JsonObject { ["name"] = l!["name"]!.DeepClone(), ["state"] = l["state"]!.DeepClone() }).ToArray());
         if (prop["texts"] is JsonArray texts)
             result["texts"] = new JsonArray(texts.Select(t => (JsonNode)new JsonObject { ["name"] = t!["name"]!.DeepClone(), ["text"] = t["text"]!.DeepClone() }).ToArray());
         return result;
@@ -274,4 +295,181 @@ public static class IndiProperties
     }
 
     private static string Or(string value, string fallback) => string.IsNullOrEmpty(value) ? fallback : value;
+
+    private static List<JsonObject> Header(string device, string displayName, bool connected, string version, int driverInterface) => new()
+    {
+        Connection(device, connected),
+        DriverInfo(device, Or(displayName, device), version, driverInterface),
+    };
+
+    public static List<JsonObject> Focuser(FocuserSnapshot f, string version)
+    {
+        var d = f.Name;
+        var props = Header(d, f.DisplayName, f.Connected, version, Interface.Focuser);
+        if (!f.Connected) return props;
+        var moving = f.IsMoving ? State.Busy : State.Ok;
+        props.Add(NumberProp(d, "ABS_FOCUS_POSITION", "Absolute Position", "Main Control", Perm.RW, new[]
+        {
+            new Number("FOCUS_ABSOLUTE_POSITION", "Steps", f.Position, 0, 1000000, 10, "%.f"),
+        }, moving));
+        props.Add(NumberProp(d, "REL_FOCUS_POSITION", "Relative Position", "Main Control", Perm.RW, new[]
+        {
+            new Number("FOCUS_RELATIVE_POSITION", "Steps", 0, 0, 100000, 10, "%.f"),
+        }, moving));
+        props.Add(SwitchProp(d, "FOCUS_MOTION", "Direction", "Main Control", Perm.RW, Rule.OneOfMany, new[]
+        {
+            new Switch("FOCUS_INWARD", "Focus In", true),
+            new Switch("FOCUS_OUTWARD", "Focus Out", false),
+        }));
+        if (double.IsFinite(f.Temperature))
+        {
+            props.Add(NumberProp(d, "FOCUS_TEMPERATURE", "Temperature", "Main Control", Perm.RO, new[]
+            {
+                new Number("TEMPERATURE", "Celsius", f.Temperature, -50, 70, 0, "%6.2f"),
+            }));
+        }
+        return props;
+    }
+
+    /// <summary>The guider shows in the device list and the guide train; guiding runs through the Guide page.</summary>
+    public static List<JsonObject> Guider(GuiderSnapshot g, string version) =>
+        Header(g.Name, g.DisplayName, g.Connected, version, Interface.Guider);
+
+    public static List<JsonObject> Rotator(RotatorSnapshot r, string version)
+    {
+        var d = r.Name;
+        var props = Header(d, r.DisplayName, r.Connected, version, Interface.Rotator);
+        if (!r.Connected) return props;
+        props.Add(NumberProp(d, "ABS_ROTATOR_ANGLE", "Goto", "Main Control", Perm.RW, new[]
+        {
+            new Number("ANGLE", "Angle", r.Angle, 0, 360, 1, "%.2f"),
+        }, r.IsMoving ? State.Busy : State.Ok));
+        if (r.CanReverse)
+        {
+            props.Add(SwitchProp(d, "ROTATOR_REVERSE", "Reverse", "Main Control", Perm.RO, Rule.OneOfMany, new[]
+            {
+                new Switch("INDI_ENABLED", "Enabled", r.Reverse),
+                new Switch("INDI_DISABLED", "Disabled", !r.Reverse),
+            }));
+        }
+        return props;
+    }
+
+    public static List<JsonObject> Dome(DomeSnapshot m, string version)
+    {
+        var d = m.Name;
+        var props = Header(d, m.DisplayName, m.Connected, version, Interface.Dome);
+        if (!m.Connected) return props;
+        props.Add(SwitchProp(d, "DOME_PARK", "Parking", "Main Control", Perm.RW, Rule.OneOfMany, new[]
+        {
+            new Switch("PARK", "Park(ed)", m.AtPark),
+            new Switch("UNPARK", "UnPark(ed)", !m.AtPark),
+        }));
+        if (m.CanSetShutter)
+        {
+            var moving = m.Shutter is "Opening" or "Closing";
+            props.Add(SwitchProp(d, "DOME_SHUTTER", "Shutter", "Main Control", Perm.RW, Rule.OneOfMany, new[]
+            {
+                new Switch("SHUTTER_OPEN", "Open", m.Shutter is "Open" or "Opening"),
+                new Switch("SHUTTER_CLOSE", "Close", m.Shutter is "Closed" or "Closing"),
+            }, moving ? State.Busy : m.Shutter == "Error" ? State.Alert : State.Ok));
+        }
+        props.Add(NumberProp(d, "ABS_DOME_POSITION", "Absolute Position", "Main Control", m.CanSetAzimuth ? Perm.RW : Perm.RO, new[]
+        {
+            new Number("DOME_ABSOLUTE_POSITION", "Degrees", m.Azimuth, 0, 360, 1, "%6.2f"),
+        }, m.Slewing ? State.Busy : State.Ok));
+        props.Add(SwitchProp(d, "DOME_ABORT_MOTION", "Abort Motion", "Main Control", Perm.RW, Rule.AtMostOne, new[]
+        {
+            new Switch("ABORT", "Abort", false),
+        }, State.Idle));
+        props.Add(SwitchProp(d, "DOME_AUTOSYNC", "Slaving", "Slaving", Perm.RW, Rule.OneOfMany, new[]
+        {
+            new Switch("DOME_AUTOSYNC_ENABLE", "Enable", m.Following),
+            new Switch("DOME_AUTOSYNC_DISABLE", "Disable", !m.Following),
+        }));
+        return props;
+    }
+
+    /// <summary>One NINA flat device can be a dust cover, a light, or both.</summary>
+    public static List<JsonObject> FlatDevice(FlatDeviceSnapshot f, string version)
+    {
+        var d = f.Name;
+        var bits = (f.HasCover ? Interface.DustCap : 0) | (f.HasLight ? Interface.LightBox : 0);
+        // A device with no interface bits is hidden by the website.
+        var props = Header(d, f.DisplayName, f.Connected, version, bits == 0 ? Interface.DustCap | Interface.LightBox : bits);
+        if (!f.Connected) return props;
+        if (f.HasCover)
+        {
+            var parked = f.Cover == "Closed";
+            props.Add(SwitchProp(d, "CAP_PARK", "Dust Cover", "Main Control", Perm.RW, Rule.OneOfMany, new[]
+            {
+                new Switch("PARK", "Park", parked),
+                new Switch("UNPARK", "Unpark", !parked),
+            }, f.Cover == "NeitherOpenNorClosed" ? State.Busy : f.Cover == "Error" ? State.Alert : State.Ok));
+        }
+        if (f.HasLight)
+        {
+            props.Add(SwitchProp(d, "FLAT_LIGHT_CONTROL", "Flat Light", "Main Control", Perm.RW, Rule.OneOfMany, new[]
+            {
+                new Switch("FLAT_LIGHT_ON", "On", f.LightOn),
+                new Switch("FLAT_LIGHT_OFF", "Off", !f.LightOn),
+            }));
+            props.Add(NumberProp(d, "FLAT_LIGHT_INTENSITY", "Brightness", "Main Control", Perm.RW, new[]
+            {
+                new Number("FLAT_LIGHT_INTENSITY_VALUE", "Value", f.Brightness, f.MinBrightness, f.MaxBrightness, 1, "%.f"),
+            }));
+        }
+        return props;
+    }
+
+    public static List<JsonObject> Weather(WeatherSnapshot w, string version)
+    {
+        var props = Header(w.Name, w.DisplayName, w.Connected, version, Interface.Weather);
+        if (!w.Connected) return props;
+        props.Add(NumberProp(w.Name, "WEATHER_PARAMETERS", "Parameters", "Parameters", Perm.RO,
+            w.Readings.Where(r => double.IsFinite(r.Value)).Select(r => new Number(r.Name, r.Label, r.Value, -1000, 100000, 0, "%.2f"))));
+        return props;
+    }
+
+    /// <summary>The website has no safety monitor type: it shows as a weather device with a status light.</summary>
+    public static List<JsonObject> SafetyMonitor(SafetySnapshot s, string version)
+    {
+        var props = Header(s.Name, s.DisplayName, s.Connected, version, Interface.Weather);
+        if (!s.Connected) return props;
+        var state = s.IsSafe ? State.Ok : State.Alert;
+        props.Add(LightProp(s.Name, "WEATHER_STATUS", "Status", "Main Control", new[]
+        {
+            new Light("SAFETY", s.IsSafe ? "Safe" : "Unsafe", state),
+        }, state));
+        return props;
+    }
+
+    /// <summary>Switches: on/off switches as INDI switches, the rest as numbers.</summary>
+    public static List<JsonObject> Switches(SwitchSnapshot s, string version)
+    {
+        var d = s.Name;
+        var props = Header(d, s.DisplayName, s.Connected, version, Interface.Aux);
+        if (!s.Connected) return props;
+        foreach (var item in s.Switches)
+        {
+            var name = $"SWITCH_{item.Id}";
+            var perm = item.Writable ? Perm.RW : Perm.RO;
+            if (item.Writable && item.Min == 0 && item.Max == 1 && item.Step == 1)
+            {
+                props.Add(SwitchProp(d, name, item.Name, "Switches", perm, Rule.OneOfMany, new[]
+                {
+                    new Switch("ON", "On", item.Value >= 1),
+                    new Switch("OFF", "Off", item.Value < 1),
+                }));
+            }
+            else
+            {
+                props.Add(NumberProp(d, name, item.Name, "Switches", perm, new[]
+                {
+                    new Number("VALUE", "Value", item.Value, item.Min, item.Max, item.Step, "%.2f"),
+                }));
+            }
+        }
+        return props;
+    }
 }

@@ -36,8 +36,14 @@ public interface IEkosLiveLink
     /// <summary>An event such as a notification: always sent.</summary>
     bool SendEvent(string type, JsonNode? payload);
 
-    /// <summary>A preview frame on /media/ekos.</summary>
-    bool SendImage(byte[] frame);
+    /// <summary>
+    /// A preview frame on /media/ekos. Only while a browser watches, unless
+    /// <paramref name="always"/>: cloud uploads need their preview first.
+    /// </summary>
+    bool SendImage(byte[] frame, bool always = false);
+
+    /// <summary>A full image for cloud storage on /cloud/ekos.</summary>
+    bool SendCloud(byte[] frame);
 }
 
 public sealed class EkosLiveOptions
@@ -58,18 +64,19 @@ public sealed class EkosLiveOptions
 }
 
 /// <summary>
-/// Signs in to EkosLive and keeps the /message/ekos and /media/ekos websockets
+/// Signs in to EkosLive and keeps the /message/ekos, /media/ekos and /cloud/ekos websockets
 /// open, the way KStars does (kstars/ekos/ekoslive/nodemanager.cpp, node.cpp).
 /// </summary>
 public sealed class EkosLiveConnection : IEkosLiveLink, IAsyncDisposable
 {
     /// <summary>
     /// The KStars version we report. The website turns features on and off by
-    /// it: 3.8.0 enables the preview settings (3.7.0+) without newer features
-    /// (live stacker 3.8.2, horizon 3.8.3) that NINA can't serve. It must look
-    /// like a plain version number: the server can't compare anything else.
+    /// it: 3.8.2 enables the preview settings (3.7.0+) and native live
+    /// stacking (3.8.2+) without newer features such as the horizon (3.8.3)
+    /// that NINA can't serve. It must look like a plain version number: the
+    /// server can't compare anything else.
     /// </summary>
-    public const string CompatVersion = "3.8.0";
+    public const string CompatVersion = "3.8.2";
 
     private readonly EkosLiveOptions options;
     private readonly ILog log;
@@ -83,6 +90,8 @@ public sealed class EkosLiveConnection : IEkosLiveLink, IAsyncDisposable
 
     private Channel<Outgoing>? messageQueue;
     private Channel<Outgoing>? mediaQueue;
+    private Channel<Outgoing>? cloudQueue;
+    private volatile bool cloudEnabled = true;
     private volatile bool clientState;
     private volatile bool mediaEnabled = true;
 
@@ -239,17 +248,23 @@ public sealed class EkosLiveConnection : IEkosLiveLink, IAsyncDisposable
 
         ClientWebSocket? message = null;
         ClientWebSocket? media = null;
+        ClientWebSocket? cloud = null;
         try
         {
             message = await OpenAsync("message", session, round.Token).ConfigureAwait(false);
             media = await OpenAsync("media", session, round.Token).ConfigureAwait(false);
+            cloud = await OpenAsync("cloud", session, round.Token).ConfigureAwait(false);
+            cloudEnabled = true;
 
             var messageOut = Channel.CreateUnbounded<Outgoing>(new UnboundedChannelOptions { SingleReader = true });
-            var mediaOut = Channel.CreateBounded<Outgoing>(new BoundedChannelOptions(2) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+            var mediaOut = Channel.CreateBounded<Outgoing>(new BoundedChannelOptions(4) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+            // Full images are large: keep a few, and drop new ones rather than run out of memory.
+            var cloudOut = Channel.CreateBounded<Outgoing>(new BoundedChannelOptions(4) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
             lock (sync)
             {
                 messageQueue = messageOut;
                 mediaQueue = mediaOut;
+                cloudQueue = cloudOut;
             }
 
             onConnected();
@@ -260,8 +275,10 @@ public sealed class EkosLiveConnection : IEkosLiveLink, IAsyncDisposable
             {
                 ReceiveLoopAsync("message", message, round.Token),
                 ReceiveLoopAsync("media", media, round.Token),
+                ReceiveLoopAsync("cloud", cloud, round.Token),
                 SendLoopAsync(message, messageOut.Reader, round.Token),
                 SendLoopAsync(media, mediaOut.Reader, round.Token),
+                SendLoopAsync(cloud, cloudOut.Reader, round.Token),
             };
             var first = await Task.WhenAny(tasks).ConfigureAwait(false);
             return first.IsFaulted ? first.Exception!.GetBaseException().Message : "the server closed the connection";
@@ -281,12 +298,15 @@ public sealed class EkosLiveConnection : IEkosLiveLink, IAsyncDisposable
                 roundSource = null;
                 messageQueue?.Writer.TryComplete();
                 mediaQueue?.Writer.TryComplete();
+                cloudQueue?.Writer.TryComplete();
+                cloudQueue = null;
                 messageQueue = null;
                 mediaQueue = null;
             }
             if (!round.IsCancellationRequested) round.Cancel();
             await CloseAsync(message).ConfigureAwait(false);
             await CloseAsync(media).ConfigureAwait(false);
+            await CloseAsync(cloud).ConfigureAwait(false);
             if (clientState)
             {
                 clientState = false;
@@ -504,6 +524,14 @@ public sealed class EkosLiveConnection : IEkosLiveLink, IAsyncDisposable
             return;
         }
 
+        // The server stops cloud uploads with set_blobs false, for example when storage is full.
+        if (type == Commands.SetBlobs && node == "cloud")
+        {
+            cloudEnabled = payload is JsonValue p && p.TryGetValue(out bool enabled) ? enabled : payload != null;
+            log.Info($"Cloud uploads {(cloudEnabled ? "allowed" : "stopped")} by EkosLive");
+            return;
+        }
+
         try
         {
             CommandReceived?.Invoke(type, payload?.DeepClone() ?? new JsonObject());
@@ -532,11 +560,19 @@ public sealed class EkosLiveConnection : IEkosLiveLink, IAsyncDisposable
 
     public bool SendEvent(string type, JsonNode? payload) => SendText(type, payload);
 
-    public bool SendImage(byte[] frame)
+    public bool SendImage(byte[] frame, bool always = false)
     {
-        if (!clientState || !mediaEnabled) return false;
+        if (!always && (!clientState || !mediaEnabled)) return false;
         Channel<Outgoing>? queue;
         lock (sync) queue = mediaQueue;
+        return Enqueue(queue, new Outgoing(WebSocketMessageType.Binary, frame));
+    }
+
+    public bool SendCloud(byte[] frame)
+    {
+        if (!cloudEnabled) return false;
+        Channel<Outgoing>? queue;
+        lock (sync) queue = cloudQueue;
         return Enqueue(queue, new Outgoing(WebSocketMessageType.Binary, frame));
     }
 }

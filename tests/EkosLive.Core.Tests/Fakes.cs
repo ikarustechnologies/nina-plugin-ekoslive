@@ -42,10 +42,18 @@ public sealed class FakeLink : IEkosLiveLink
         return true;
     }
 
-    public bool SendImage(byte[] frame)
+    public bool SendImage(byte[] frame, bool always = false)
     {
-        if (!ClientState) return false;
+        if (!always && !ClientState) return false;
         Images.Enqueue(frame);
+        return true;
+    }
+
+    public ConcurrentQueue<byte[]> Cloud { get; } = new();
+
+    public bool SendCloud(byte[] frame)
+    {
+        Cloud.Enqueue(frame);
         return true;
     }
 
@@ -130,6 +138,119 @@ public sealed class FakeNina : INinaEquipment
 
     public void AbortExposure() => Calls.Enqueue("abort");
 
+    // Mount extras.
+    public Task MoveAxisAsync(bool primary, double degreesPerSecond) => Record($"move {(primary ? "ra" : "dec")} {degreesPerSecond:F4}");
+    public Task FindHomeAsync(CancellationToken token) => Record("home");
+    public double MeridianFlipMinutesAfter { get; set; } = 5;
+
+    // Align.
+    public AlignDefaults GetAlignDefaults() => new(5, 2, null, 60);
+    public AlignSolution? Solution { get; set; } = new(83.82, -5.39, 1.2, 90, "64' x 43'", 0, 0, 0);
+    public async Task<bool> AlignAsync(AlignRequest request, Action<AlignSolution> report, CancellationToken token)
+    {
+        Calls.Enqueue($"align {request.Action}");
+        await Task.Delay(10, token);
+        if (Solution is { } s) report(s);
+        return Solution != null;
+    }
+
+    // Focus.
+    public FocuserSnapshot? Focuser { get; set; }
+    public static FocuserSnapshot SimFocuser => new() { Name = "Focuser Simulator", Connected = true, Position = 5000, Temperature = 12.5 };
+    public Task MoveFocuserAsync(int position, CancellationToken token) => Record($"focus to {position}");
+    public Task MoveFocuserRelativeAsync(int steps, CancellationToken token) => Record($"focus by {steps}");
+    public async Task<int?> AutoFocusAsync(CancellationToken token)
+    {
+        Calls.Enqueue("autofocus");
+        AutoFocusStarted?.Invoke();
+        AutoFocusPoint?.Invoke(4900, 3.1);
+        AutoFocusPoint?.Invoke(5000, 2.2);
+        await Task.Delay(10, token);
+        AutoFocusEnded?.Invoke(true);
+        return 5000;
+    }
+    public Task<double> FocusFrameAsync(double exposure, int? filterIndex, CancellationToken token)
+    {
+        Calls.Enqueue($"focus frame {exposure}");
+        return Task.FromResult(2.5);
+    }
+    public event Action? AutoFocusStarted;
+    public event Action<int, double>? AutoFocusPoint;
+    public event Action<bool>? AutoFocusEnded;
+
+    // Guide.
+    public GuiderSnapshot? Guider { get; set; }
+    public static GuiderSnapshot SimGuider => new() { Name = "PHD2", Connected = true, CanClearCalibration = true, RmsRa = 0.5, RmsDec = 0.4 };
+    public Task StartGuidingAsync(CancellationToken token)
+    {
+        Calls.Enqueue("guide");
+        GuidingChanged?.Invoke(true);
+        GuideStep?.Invoke(0.3, -0.2);
+        return Task.CompletedTask;
+    }
+    public Task StopGuidingAsync(CancellationToken token)
+    {
+        Calls.Enqueue("stop guiding");
+        GuidingChanged?.Invoke(false);
+        return Task.CompletedTask;
+    }
+    public Task ClearCalibrationAsync(CancellationToken token) => Record("clear calibration");
+    public event Action<double, double>? GuideStep;
+    public event Action<bool>? GuidingChanged;
+
+    // Sequence.
+    public SequenceSnapshot Sequence { get; set; } = new()
+    {
+        Jobs = new[] { new SequenceJob("Idle", 0, 10, "L", "LIGHT", 1, 1, 60, 10) },
+    };
+    public Task StartSequenceAsync() => Record("sequence start");
+    public void StopSequence() => Calls.Enqueue("sequence stop");
+
+    // Cloud and logs.
+    public event Action<SavedImage>? ImageSaved;
+    public void RaiseImageSaved(SavedImage image) => ImageSaved?.Invoke(image);
+    public List<string> Log { get; } = new();
+    public IReadOnlyList<string> RecentLog(int lines)
+    {
+        lock (Log) return Log.Take(lines).ToList();
+    }
+
+    // More devices.
+    public RotatorSnapshot? Rotator { get; set; }
+    public DomeSnapshot? Dome { get; set; }
+    public FlatDeviceSnapshot? FlatDevice { get; set; }
+    public WeatherSnapshot? Weather { get; set; }
+    public SafetySnapshot? SafetyMonitor { get; set; }
+    public SwitchSnapshot? Switches { get; set; }
+    public Task MoveRotatorAsync(double angle, CancellationToken token) => Record($"rotate {angle}");
+    public Task ParkDomeAsync(CancellationToken token) => Record("park dome");
+    public Task SetDomeShutterAsync(bool open, CancellationToken token) => Record(open ? "open shutter" : "close shutter");
+    public Task SlewDomeAsync(double azimuth, CancellationToken token) => Record($"dome to {azimuth}");
+    public Task StopDomeAsync() => Record("stop dome");
+    public Task SetDomeFollowingAsync(bool follow, CancellationToken token) => Record($"dome follow {follow}");
+    public Task SetCoverAsync(bool open, CancellationToken token) => Record(open ? "open cover" : "close cover");
+    public Task SetFlatLightAsync(bool on, CancellationToken token) => Record($"light {on}");
+    public Task SetFlatBrightnessAsync(int brightness, CancellationToken token) => Record($"brightness {brightness}");
+    public Task SetSwitchAsync(short id, double value, CancellationToken token) => Record($"switch {id} {value}");
+    public Task ConnectAllAsync(CancellationToken token) => Record("connect all");
+    public Task DisconnectAllAsync() => Record("disconnect all");
+
+    // Live stacking.
+    public bool LiveStackAvailable { get; set; } = true;
+    public void StartLiveStack()
+    {
+        Calls.Enqueue("livestack start");
+        LiveStackChanged?.Invoke(true);
+    }
+    public void StopLiveStack()
+    {
+        Calls.Enqueue("livestack stop");
+        LiveStackChanged?.Invoke(false);
+    }
+    public void RaiseStack(StackImage stack) => LiveStackUpdated?.Invoke(stack);
+    public event Action<bool>? LiveStackChanged;
+    public event Action<StackImage>? LiveStackUpdated;
+
     public async Task CaptureAsync(CaptureRequest request, CancellationToken token)
     {
         Captures.Enqueue(request);
@@ -167,7 +288,7 @@ public sealed class FakeNina : INinaEquipment
 
 /// <summary>
 /// A small EkosLive server: /api/authenticate and the /message/ekos and
-/// /media/ekos websockets, like the real one.
+/// /media/ekos and /cloud/ekos websockets, like the real one.
 /// </summary>
 public sealed class FakeEkosLive : IAsyncDisposable
 {
@@ -248,7 +369,7 @@ public sealed class FakeEkosLive : IAsyncDisposable
             return;
         }
 
-        if (context.Request.IsWebSocketRequest && (path == "/message/ekos" || path == "/media/ekos"))
+        if (context.Request.IsWebSocketRequest && (path == "/message/ekos" || path == "/media/ekos" || path == "/cloud/ekos"))
         {
             var query = context.Request.QueryString.AllKeys.Where(k => k != null).ToDictionary(k => k!, k => context.Request.QueryString[k]!);
             var ws = (await context.AcceptWebSocketAsync(null)).WebSocket;

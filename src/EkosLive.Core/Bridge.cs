@@ -21,13 +21,13 @@ public sealed class CaptureSettings
 
 /// <summary>KStars notification enums (kstars/auxiliary/ksnotification.h).</summary>
 public enum Severity { Debug = 0, Info = 1, Warn = 2, Alert = 3 }
-public enum Source { General = 0, Indi = 1, Capture = 2, Mount = 5 }
+public enum Source { General = 0, Indi = 1, Capture = 2, Focus = 3, Align = 4, Mount = 5 }
 
 /// <summary>
 /// Answers EkosLive the way KStars/Ekos does, and carries out the commands
 /// through NINA's equipment.
 /// </summary>
-public sealed class Bridge : IDisposable
+public sealed partial class Bridge : IDisposable
 {
     private const int TrainId = 1;
     private const string ProfileName = "NINA";
@@ -94,6 +94,7 @@ public sealed class Bridge : IDisposable
         link.Connected += SendConnection;
         nina.Changed += Refresh;
         nina.ImageReady += OnImage;
+        StartExtras();
         commandLoop = Task.Run(() => CommandLoopAsync(stopSource.Token));
         timer = new Timer(_ =>
         {
@@ -108,6 +109,7 @@ public sealed class Bridge : IDisposable
         link.Connected -= SendConnection;
         nina.Changed -= Refresh;
         nina.ImageReady -= OnImage;
+        StopExtras();
         timer?.Dispose();
         timer = null;
         commands.Writer.TryComplete();
@@ -120,6 +122,7 @@ public sealed class Bridge : IDisposable
         if (!watching) return;
         SendConnection();
         SendStates();
+        SendExtraStates();
         Refresh();
     }
 
@@ -148,12 +151,37 @@ public sealed class Bridge : IDisposable
         var wheel = nina.FilterWheel;
 
         var next = new List<(string, Device)>();
-        if (mount != null && !string.IsNullOrEmpty(mount.Name))
-            next.Add((mount.Name, new Device { Kind = DeviceKind.Mount, Props = IndiProperties.Mount(mount, version) }));
-        if (camera != null && !string.IsNullOrEmpty(camera.Name))
-            next.Add((camera.Name, new Device { Kind = DeviceKind.Camera, Props = IndiProperties.Camera(camera, Settings, exposureRemaining, version) }));
-        if (wheel != null && !string.IsNullOrEmpty(wheel.Name))
-            next.Add((wheel.Name, new Device { Kind = DeviceKind.FilterWheel, Props = IndiProperties.FilterWheel(wheel, version) }));
+        void Add(string? name, DeviceKind kind, Func<List<JsonObject>> props)
+        {
+            // Two kinds can't share a name: the website keys devices by name.
+            if (string.IsNullOrEmpty(name) || next.Any(d => d.Item1 == name)) return;
+            next.Add((name, new Device { Kind = kind, Props = props() }));
+        }
+
+        Add(mount?.Name, DeviceKind.Mount, () =>
+        {
+            var props = IndiProperties.Mount(mount!, version);
+            if (mount!.Connected) props.AddRange(MountExtraProperties(mount));
+            return props;
+        });
+        Add(camera?.Name, DeviceKind.Camera, () => IndiProperties.Camera(camera!, Settings, exposureRemaining, version));
+        Add(wheel?.Name, DeviceKind.FilterWheel, () => IndiProperties.FilterWheel(wheel!, version));
+        var focuser = nina.Focuser;
+        Add(focuser?.Name, DeviceKind.Focuser, () => IndiProperties.Focuser(focuser!, version));
+        var guider = nina.Guider;
+        Add(guider?.Name, DeviceKind.Guider, () => IndiProperties.Guider(guider!, version));
+        var rotator = nina.Rotator;
+        Add(rotator?.Name, DeviceKind.Rotator, () => IndiProperties.Rotator(rotator!, version));
+        var dome = nina.Dome;
+        Add(dome?.Name, DeviceKind.Dome, () => IndiProperties.Dome(dome!, version));
+        var flat = nina.FlatDevice;
+        Add(flat?.Name, DeviceKind.FlatDevice, () => IndiProperties.FlatDevice(flat!, version));
+        var weather = nina.Weather;
+        Add(weather?.Name, DeviceKind.Weather, () => IndiProperties.Weather(weather!, version));
+        var safety = nina.SafetyMonitor;
+        Add(safety?.Name, DeviceKind.SafetyMonitor, () => IndiProperties.SafetyMonitor(safety!, version));
+        var switches = nina.Switches;
+        Add(switches?.Name, DeviceKind.Switch, () => IndiProperties.Switches(switches!, version));
 
         // Push changed properties the website subscribed to.
         foreach (var (name, device) in next)
@@ -175,22 +203,36 @@ public sealed class Bridge : IDisposable
         }
         devices = next;
 
-        // When the set of devices changes, tell the website, as KStars does
-        // when drivers come and go.
-        var key = string.Join("|", next.Select(d => $"{d.Item2.Kind}:{d.Item1}"));
+        // When devices or their properties come and go, send the device list
+        // again: the website then reads every device afresh.
+        var key = string.Join("|", next.Select(d => $"{d.Item2.Kind}:{d.Item1}:{string.Join(",", d.Item2.Props.Select(p => (string?)p["name"]))}"));
         if (key != deviceKey)
         {
             deviceKey = key;
-            log.Info($"Devices: {(key == "" ? "none" : key)}");
+            log.Info($"Devices: {(next.Count == 0 ? "none" : string.Join(", ", next.Select(d => $"{d.Item2.Kind} {d.Item1}")))}");
             SendDevicesLocked();
             SendTrainsLocked();
         }
 
-        if (mount != null && !string.IsNullOrEmpty(mount.Name)) UpdateMountState(mount);
+        if (mount != null && !string.IsNullOrEmpty(mount.Name))
+        {
+            UpdateMountState(mount);
+            UpdateMountExtras(mount);
+        }
+        UpdateExtras();
     }
 
     private string DeviceName(DeviceKind kind) =>
         devices.FirstOrDefault(d => d.Device.Kind == kind).Name ?? "--";
+
+    /// <summary>The flat device's name for the dustcap or lightbox train slot, if it has that part.</summary>
+    private string FlatName(bool cover)
+    {
+        var flat = nina.FlatDevice;
+        var name = DeviceName(DeviceKind.FlatDevice);
+        if (flat == null || name == "--") return "--";
+        return (cover ? flat.HasCover : flat.HasLight) ? name : "--";
+    }
 
     private Device? FindDevice(string? name) =>
         name == null ? null : devices.FirstOrDefault(d => d.Name == name).Device;
@@ -234,11 +276,11 @@ public sealed class Bridge : IDisposable
             ["mount"] = DeviceName(DeviceKind.Mount),
             ["camera"] = DeviceName(DeviceKind.Camera),
             ["filterwheel"] = DeviceName(DeviceKind.FilterWheel),
-            ["focuser"] = "--",
-            ["guider"] = "--",
-            ["rotator"] = "--",
-            ["dustcap"] = "--",
-            ["lightbox"] = "--",
+            ["focuser"] = DeviceName(DeviceKind.Focuser),
+            ["guider"] = DeviceName(DeviceKind.Guider),
+            ["rotator"] = DeviceName(DeviceKind.Rotator),
+            ["dustcap"] = FlatName(cover: true),
+            ["lightbox"] = FlatName(cover: false),
             ["scope"] = "--",
             ["reducer"] = 1,
             ["mount_type"] = "NOT_FOUND",
@@ -258,6 +300,7 @@ public sealed class Bridge : IDisposable
     {
         if (parking != null) return parking;
         if (!m.Connected) return "Idle";
+        if (MotionStatus() is { } moving) return moving;
         if (m.AtPark) return "Parked";
         if (m.Slewing) return "Slewing";
         if (m.TrackingEnabled) return "Tracking";
@@ -317,12 +360,16 @@ public sealed class Bridge : IDisposable
 
     private void SendProfiles()
     {
-        string mount, camera, wheel;
+        string mount, camera, wheel, guiderName, focuserName, domeName, weatherName;
         lock (sync)
         {
             mount = DeviceName(DeviceKind.Mount);
             camera = DeviceName(DeviceKind.Camera);
             wheel = DeviceName(DeviceKind.FilterWheel);
+            guiderName = DeviceName(DeviceKind.Guider);
+            focuserName = DeviceName(DeviceKind.Focuser);
+            domeName = DeviceName(DeviceKind.Dome);
+            weatherName = DeviceName(DeviceKind.Weather);
         }
         var profile = new JsonObject
         {
@@ -338,12 +385,12 @@ public sealed class Bridge : IDisposable
             ["use_web_manager"] = false,
             ["mount"] = mount,
             ["ccd"] = camera,
-            ["guider"] = "--",
-            ["focuser"] = "--",
+            ["guider"] = guiderName,
+            ["focuser"] = focuserName,
             ["filter"] = wheel,
             ["ao"] = "--",
-            ["dome"] = "--",
-            ["weather"] = "--",
+            ["dome"] = domeName,
+            ["weather"] = weatherName,
             ["aux1"] = "--",
             ["aux2"] = "--",
             ["aux3"] = "--",
@@ -496,6 +543,7 @@ public sealed class Bridge : IDisposable
             {
                 var (ra, dec, j2000) = ReadCoordinates(payload);
                 log.Info($"Slewing to RA {ra:F4} Dec {dec:F4} ({(j2000 ? "J2000" : "JNow")}, degrees)");
+                lastTarget = (ra, dec, j2000);
                 Background("Slew", () => nina.SlewAsync(ra, dec, j2000, CancellationToken.None), Source.Mount);
                 return;
             }
@@ -524,9 +572,6 @@ public sealed class Bridge : IDisposable
             case Commands.MountSyncTarget:
                 Notify("Goto by object name is not available with NINA yet. Use RA and Dec.", Severity.Warn, Source.Mount);
                 return;
-            case Commands.MountSetMotion:
-                Notify("Moving the mount by direction is not available with NINA yet.", Severity.Warn, Source.Mount);
-                return;
 
             // Capture.
             case Commands.CaptureSetAllSettings:
@@ -541,14 +586,8 @@ public sealed class Bridge : IDisposable
             case Commands.CaptureLoop:
                 StartCapture(true);
                 return;
-            case Commands.CaptureStop:
-                AbortCapture();
-                return;
-            case Commands.CaptureStart:
-                Notify("Capture sequences run in NINA. Start them there for now.", Severity.Warn, Source.Capture);
-                return;
-
             default:
+                if (await HandleExtraAsync(type, payload).ConfigureAwait(false)) return;
                 log.Debug($"Ignoring {type}");
                 return;
         }
@@ -670,6 +709,7 @@ public sealed class Bridge : IDisposable
                 var ra = Value("RA") * 15;
                 var dec = Value("DEC");
                 if (!double.IsFinite(ra) || !double.IsFinite(dec)) return;
+                lastTarget = (ra, dec, false);
                 Background("Slew", () => nina.SlewAsync(ra, dec, false, CancellationToken.None), Source.Mount);
                 return;
             }
@@ -733,6 +773,8 @@ public sealed class Bridge : IDisposable
                 return;
             }
         }
+
+        if (await SetExtraPropertyAsync(kind, property, payload, On, Value).ConfigureAwait(false)) return;
 
         log.Debug($"Ignoring {property} on {name}");
         Notify($"{property} can't be changed through NINA yet.", Severity.Warn, Source.Indi);
@@ -855,7 +897,15 @@ public sealed class Bridge : IDisposable
     {
         try
         {
-            var metadata = PreviewFrame.Metadata(image, PreviewFrame.NewUuid());
+            // Align and focus frames go to their own pages, as KStars marks them.
+            var uuid = image.Kind switch
+            {
+                ImageKind.Align => "+A",
+                ImageKind.Focus => "+F",
+                _ => PreviewFrame.NewUuid(),
+            };
+            var metadata = PreviewFrame.Metadata(image, uuid);
+            if (double.IsFinite(image.Hfr)) metadata["hfr"] = Math.Round(image.Hfr, 2);
             var sent = link.SendImage(PreviewFrame.Build(metadata, image.Jpeg));
             log.Info($"Preview {metadata["resolution"]}, {metadata["size"]}{(sent ? "" : " (not sent: no browser watching)")}");
         }

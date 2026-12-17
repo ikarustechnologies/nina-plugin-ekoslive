@@ -5,6 +5,14 @@ public enum DeviceKind
     Mount,
     Camera,
     FilterWheel,
+    Focuser,
+    Guider,
+    Rotator,
+    Dome,
+    FlatDevice,
+    Weather,
+    SafetyMonitor,
+    Switch,
 }
 
 /// <summary>NINA's mount, as the bridge needs it. Angles in degrees.</summary>
@@ -31,7 +39,180 @@ public sealed class MountSnapshot
     public double SiteLatitude { get; init; }
     public double SiteLongitude { get; init; }
     public double SiteElevation { get; init; }
+    public bool CanFindHome { get; init; }
+    public bool AtHome { get; init; }
+    /// <summary>Fastest manual axis rate in degrees per second, or NaN if unknown.</summary>
+    public double MaxAxisRate { get; init; } = double.NaN;
+    /// <summary>Hours until NINA's meridian flip is due, or NaN.</summary>
+    public double TimeToMeridianFlip { get; init; } = double.NaN;
 }
+
+/// <summary>NINA's focuser.</summary>
+public sealed class FocuserSnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    public int Position { get; init; }
+    public bool IsMoving { get; init; }
+    public double Temperature { get; init; } = double.NaN;
+}
+
+/// <summary>NINA's guider (PHD2 or another guiding program).</summary>
+public sealed class GuiderSnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    public bool CanClearCalibration { get; init; }
+    /// <summary>RMS error in arcseconds.</summary>
+    public double RmsRa { get; init; }
+    public double RmsDec { get; init; }
+}
+
+public sealed class RotatorSnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    /// <summary>Mechanical angle in degrees.</summary>
+    public double Angle { get; init; }
+    public bool IsMoving { get; init; }
+    public bool CanReverse { get; init; }
+    public bool Reverse { get; init; }
+}
+
+public sealed class DomeSnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    public double Azimuth { get; init; }
+    public bool Slewing { get; init; }
+    public bool AtPark { get; init; }
+    public bool CanPark { get; init; }
+    public bool CanSetShutter { get; init; }
+    public bool CanSetAzimuth { get; init; }
+    /// <summary>Open, Closed, Opening, Closing, Error or None.</summary>
+    public string Shutter { get; init; } = "None";
+    public bool Following { get; init; }
+}
+
+/// <summary>A flat panel, a dust cover, or both in one device.</summary>
+public sealed class FlatDeviceSnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    public bool HasCover { get; init; }
+    /// <summary>Open, Closed, NeitherOpenNorClosed, Unknown, Error or NotPresent.</summary>
+    public string Cover { get; init; } = "Unknown";
+    public bool HasLight { get; init; }
+    public bool LightOn { get; init; }
+    public int Brightness { get; init; }
+    public int MinBrightness { get; init; }
+    public int MaxBrightness { get; init; } = 100;
+}
+
+/// <summary>Weather readings. NaN where the station has no sensor.</summary>
+public sealed class WeatherSnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    public IReadOnlyList<(string Name, string Label, double Value)> Readings { get; init; } = Array.Empty<(string, string, double)>();
+}
+
+public sealed class SafetySnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    public bool IsSafe { get; init; }
+}
+
+public sealed record SwitchItem(short Id, string Name, double Value, bool Writable, double Min, double Max, double Step);
+
+public sealed class SwitchSnapshot
+{
+    public required string Name { get; init; }
+    public string DisplayName { get; init; } = "";
+    public bool Connected { get; init; }
+    public IReadOnlyList<SwitchItem> Switches { get; init; } = Array.Empty<SwitchItem>();
+}
+
+/// <summary>A stacked image from NINA's Livestack plugin.</summary>
+public sealed class StackImage
+{
+    public required PreviewImage Preview { get; init; }
+    public int Frames { get; init; }
+    public string Target { get; init; } = "";
+    public string Filter { get; init; } = "";
+}
+
+/// <summary>Plate solving defaults from NINA's profile.</summary>
+public sealed record AlignDefaults(double Exposure, int Binning, int? Gain, double ThresholdArcsec);
+
+/// <summary>Solve only, solve and sync, or solve, sync and slew until centered on the target.</summary>
+public enum AlignAction { Solve, Sync, Center }
+
+public sealed record AlignRequest(
+    AlignAction Action,
+    double Exposure,
+    int Binning,
+    int? Gain,
+    int? FilterIndex,
+    double ThresholdArcsec,
+    /// <summary>Center on this target in degrees; null means the mount's current position.</summary>
+    double? TargetRa,
+    double? TargetDec,
+    bool TargetJ2000);
+
+/// <summary>One plate solve result. Angles in degrees, offsets in arcseconds.</summary>
+public sealed record AlignSolution(
+    double RaJ2000,
+    double DecJ2000,
+    double PixelScale,
+    double PositionAngle,
+    string FieldOfView,
+    double OffsetRa,
+    double OffsetDec,
+    double TargetDistance);
+
+/// <summary>Where NINA's advanced sequence is.</summary>
+public sealed class SequenceSnapshot
+{
+    public bool Running { get; init; }
+    public string Target { get; init; } = "";
+    /// <summary>Frames done and planned in the current exposure item.</summary>
+    public int Completed { get; init; }
+    public int Total { get; init; }
+    public double ExposureTime { get; init; }
+    /// <summary>Seconds left of the current exposure, or 0.</summary>
+    public double ExposureRemaining { get; init; }
+    /// <summary>0..100 across the whole sequence, or -1 if unknown.</summary>
+    public int OverallPercent { get; init; } = -1;
+    public string Filter { get; init; } = "";
+    public string ImageType { get; init; } = "";
+    /// <summary>The exposure items of the loaded sequence, in order.</summary>
+    public IReadOnlyList<SequenceJob> Jobs { get; init; } = Array.Empty<SequenceJob>();
+}
+
+/// <summary>One exposure item of NINA's sequence: Idle, In Progress, Complete or Aborted.</summary>
+public sealed record SequenceJob(string Status, int Completed, int Total, string Filter, string Type, int BinX, int BinY, double Exposure, int Offset);
+
+/// <summary>An image NINA saved to disk, for EkosLive cloud storage.</summary>
+public sealed class SavedImage
+{
+    public required string Path { get; init; }
+    /// <summary>The stretched preview, sent on /media/ekos with the same uuid first.</summary>
+    public required PreviewImage Preview { get; init; }
+    /// <summary>FITS-style header values: date-obs, object, frame, filter, exptime and so on.</summary>
+    public Dictionary<string, string> Header { get; init; } = new();
+}
+
+/// <summary>What kind of image a preview is: the website shows each in its own page.</summary>
+public enum ImageKind { Preview, Align, Focus, LiveStack }
 
 /// <summary>NINA's camera, as the bridge needs it.</summary>
 public sealed class CameraSnapshot
@@ -107,6 +288,9 @@ public sealed class PreviewImage
     public int Gain { get; init; }
     public double PixelSize { get; init; }
     public int BitDepth { get; init; } = 16;
+    public ImageKind Kind { get; init; } = ImageKind.Preview;
+    /// <summary>Half flux radius of the stars, or NaN.</summary>
+    public double Hfr { get; init; } = double.NaN;
 }
 
 /// <summary>
@@ -148,4 +332,84 @@ public interface INinaEquipment
     /// <summary>Takes one exposure and returns once NINA has shown it and <see cref="ImageReady"/> ran.</summary>
     Task CaptureAsync(CaptureRequest request, CancellationToken token);
     void AbortExposure();
+
+    // Mount extras.
+    /// <summary>Move an axis by hand: primary is RA, secondary is Dec. Zero stops it.</summary>
+    Task MoveAxisAsync(bool primary, double degreesPerSecond);
+    Task FindHomeAsync(CancellationToken token);
+    /// <summary>NINA's meridian flip setting: minutes after the meridian.</summary>
+    double MeridianFlipMinutesAfter { get; set; }
+
+    // Align.
+    AlignDefaults GetAlignDefaults();
+    /// <summary>Capture and plate solve. Reports each solution; returns false if solving failed.</summary>
+    Task<bool> AlignAsync(AlignRequest request, Action<AlignSolution> report, CancellationToken token);
+
+    // Focus.
+    FocuserSnapshot? Focuser { get; }
+    Task MoveFocuserAsync(int position, CancellationToken token);
+    Task MoveFocuserRelativeAsync(int steps, CancellationToken token);
+    /// <summary>Runs NINA's autofocus. Returns the best position, or null if it failed.</summary>
+    Task<int?> AutoFocusAsync(CancellationToken token);
+    /// <summary>One exposure with star detection. Returns the HFR, or NaN.</summary>
+    Task<double> FocusFrameAsync(double exposure, int? filterIndex, CancellationToken token);
+    /// <summary>Raised when any autofocus run starts, the bridge's own included.</summary>
+    event Action? AutoFocusStarted;
+    /// <summary>A measured point of an autofocus run: position and HFR.</summary>
+    event Action<int, double>? AutoFocusPoint;
+    /// <summary>Raised when an autofocus run ends: true if it succeeded.</summary>
+    event Action<bool>? AutoFocusEnded;
+
+    // Guide.
+    GuiderSnapshot? Guider { get; }
+    Task StartGuidingAsync(CancellationToken token);
+    Task StopGuidingAsync(CancellationToken token);
+    Task ClearCalibrationAsync(CancellationToken token);
+    /// <summary>One guide step: RA and Dec drift in arcseconds.</summary>
+    event Action<double, double>? GuideStep;
+    /// <summary>Raised when guiding starts (true) or stops (false).</summary>
+    event Action<bool>? GuidingChanged;
+
+    // NINA's advanced sequence.
+    SequenceSnapshot Sequence { get; }
+    Task StartSequenceAsync();
+    void StopSequence();
+
+    // Cloud storage.
+    /// <summary>Raised for every light, dark, flat or bias frame NINA saves.</summary>
+    event Action<SavedImage>? ImageSaved;
+
+    /// <summary>The newest lines of NINA's log, newest first.</summary>
+    IReadOnlyList<string> RecentLog(int lines);
+
+    // More devices.
+    RotatorSnapshot? Rotator { get; }
+    DomeSnapshot? Dome { get; }
+    FlatDeviceSnapshot? FlatDevice { get; }
+    WeatherSnapshot? Weather { get; }
+    SafetySnapshot? SafetyMonitor { get; }
+    SwitchSnapshot? Switches { get; }
+
+    Task MoveRotatorAsync(double angle, CancellationToken token);
+    Task ParkDomeAsync(CancellationToken token);
+    Task SetDomeShutterAsync(bool open, CancellationToken token);
+    Task SlewDomeAsync(double azimuth, CancellationToken token);
+    Task StopDomeAsync();
+    Task SetDomeFollowingAsync(bool follow, CancellationToken token);
+    Task SetCoverAsync(bool open, CancellationToken token);
+    Task SetFlatLightAsync(bool on, CancellationToken token);
+    Task SetFlatBrightnessAsync(int brightness, CancellationToken token);
+    Task SetSwitchAsync(short id, double value, CancellationToken token);
+
+    /// <summary>Connect every device chosen in NINA's profile, like NINA's "Connect all".</summary>
+    Task ConnectAllAsync(CancellationToken token);
+    Task DisconnectAllAsync();
+
+    // Live stacking through NINA's Livestack plugin.
+    bool LiveStackAvailable { get; }
+    void StartLiveStack();
+    void StopLiveStack();
+    /// <summary>Raised when live stacking starts (true) or stops (false).</summary>
+    event Action<bool>? LiveStackChanged;
+    event Action<StackImage>? LiveStackUpdated;
 }
