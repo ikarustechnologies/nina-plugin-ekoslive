@@ -265,12 +265,23 @@ public sealed partial class NinaEquipment : INinaEquipment, ITelescopeConsumer, 
             throw new InvalidOperationException("NINA could not unpark the mount");
     }
 
-    public Task SetTrackingAsync(string mode)
+    /// <summary>
+    /// NINA reads the mode back right after setting it, and some drivers (the Alpaca
+    /// simulator) still report the old one then. So a "no" is checked against NINA's
+    /// next mount updates before it counts as a failure.
+    /// </summary>
+    public async Task SetTrackingAsync(string mode)
     {
         var trackingMode = Enum.Parse<TrackingMode>(mode);
-        if (!telescope.SetTrackingMode(trackingMode))
-            throw new InvalidOperationException($"NINA could not set tracking to {mode}");
-        return Task.CompletedTask;
+        if (telescope.SetTrackingMode(trackingMode)) return;
+
+        var tracking = trackingMode != TrackingMode.Stopped;
+        for (var i = 0; i < 10; i++)
+        {
+            await Task.Delay(500).ConfigureAwait(false);
+            if (telescope.GetInfo().TrackingEnabled == tracking) return;
+        }
+        throw new InvalidOperationException($"NINA could not set tracking to {mode}");
     }
 
     /// <summary>Starts cooling and returns at once: reaching the target can take many minutes.</summary>
